@@ -1,0 +1,340 @@
+"""NVPRO — ma'lumotlar ombori: filiallar, tranzaksiyalar, foydalanuvchilar va jonli hodisalar oqimi."""
+import json
+import queue
+import random
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+
+from .config import DATA_DIR, DB_FILE, TZ
+
+# ---------------------------------------------------------------- namuna filiallar
+BRANCHES = [
+    {"id": "nvburger-chilonzor", "brand": "NVBurger", "name": "NVBurger Chilonzor", "short": "Chilonzor",
+     "emoji": "🍔", "color": "#FF7A1A", "color2": "#FFB347", "city": "Toshkent",
+     "address": "Chilonzor 9-kvartal, Bunyodkor ko'chasi 12", "manager": "Jasur Karimov",
+     "phone": "+998 90 123 45 01", "hours": "09:00 – 02:00", "staff": 18, "seats": 64,
+     "opened": "2021-03-14", "rating": 4.8, "base": 12_500_000, "target": 420_000_000, "trend": 0.0022},
+    {"id": "nvburger-yunusobod", "brand": "NVBurger", "name": "NVBurger Yunusobod", "short": "Yunusobod",
+     "emoji": "🍔", "color": "#FFA53A", "color2": "#FFD166", "city": "Toshkent",
+     "address": "Yunusobod 4-mavze, Amir Temur shoh ko'chasi 108", "manager": "Dilshod Rahimov",
+     "phone": "+998 90 123 45 02", "hours": "09:00 – 02:00", "staff": 21, "seats": 80,
+     "opened": "2022-06-01", "rating": 4.9, "base": 14_200_000, "target": 470_000_000, "trend": 0.0028},
+    {"id": "nvpizza-mirzo", "brand": "NVPizza", "name": "NVPizza Mirzo Ulug'bek", "short": "Mirzo Ulug'bek",
+     "emoji": "🍕", "color": "#FF3D5A", "color2": "#FF8A65", "city": "Toshkent",
+     "address": "Buyuk Ipak Yo'li ko'chasi 154", "manager": "Madina Yusupova",
+     "phone": "+998 90 123 45 03", "hours": "10:00 – 00:00", "staff": 16, "seats": 56,
+     "opened": "2021-11-20", "rating": 4.7, "base": 11_000_000, "target": 360_000_000, "trend": 0.0015},
+    {"id": "nvpizza-sergeli", "brand": "NVPizza", "name": "NVPizza Sergeli", "short": "Sergeli",
+     "emoji": "🍕", "color": "#FF5C8A", "color2": "#FFA1C0", "city": "Toshkent",
+     "address": "Yangi Sergeli ko'chasi 45", "manager": "Sardor Aliyev",
+     "phone": "+998 90 123 45 04", "hours": "10:00 – 00:00", "staff": 12, "seats": 40,
+     "opened": "2023-04-08", "rating": 4.5, "base": 8_600_000, "target": 290_000_000, "trend": -0.0010,
+     "slump": True},
+    {"id": "nvcoffee-center", "brand": "NVCoffee", "name": "NVCoffee City Center", "short": "City Center",
+     "emoji": "☕", "color": "#D29B6B", "color2": "#F3D1A8", "city": "Toshkent",
+     "address": "Amir Temur ko'chasi 15", "manager": "Nilufar Tosheva",
+     "phone": "+998 90 123 45 05", "hours": "07:30 – 23:00", "staff": 9, "seats": 36,
+     "opened": "2022-09-12", "rating": 4.9, "base": 6_400_000, "target": 210_000_000, "trend": 0.0035},
+    {"id": "nvsushi-mirobod", "brand": "NVSushi", "name": "NVSushi Mirobod", "short": "Mirobod",
+     "emoji": "🍣", "color": "#22D3EE", "color2": "#7DD3FC", "city": "Toshkent",
+     "address": "Mirobod, Shahrisabz ko'chasi 31", "manager": "Akmal Nazarov",
+     "phone": "+998 90 123 45 06", "hours": "11:00 – 00:00", "staff": 14, "seats": 44,
+     "opened": "2022-02-02", "rating": 4.8, "base": 9_800_000, "target": 320_000_000, "trend": 0.0018},
+    {"id": "nvdoner-samarqand", "brand": "NVDoner", "name": "NVDoner Samarqand", "short": "Samarqand",
+     "emoji": "🌯", "color": "#A3E635", "color2": "#D9F99D", "city": "Samarqand",
+     "address": "Samarqand sh., Registon ko'chasi 8", "manager": "Bekzod Umarov",
+     "phone": "+998 90 123 45 07", "hours": "08:00 – 01:00", "staff": 11, "seats": 32,
+     "opened": "2023-08-19", "rating": 4.7, "base": 7_100_000, "target": 230_000_000, "trend": 0.0025},
+]
+
+INCOME_CATS = ["Kassa savdosi", "Click / Payme", "Yetkazib berish", "Korporativ buyurtma"]
+EXPENSE_CATS = ["Mahsulot xaridi", "Ish haqi", "Ijara", "Kommunal", "Marketing", "Qadoqlash", "Jihoz va ta'mir", "Soliq"]
+CAT_ICONS = {
+    "Kassa savdosi": "💵", "Click / Payme": "💳", "Yetkazib berish": "🛵", "Korporativ buyurtma": "🏢",
+    "Mahsulot xaridi": "🥩", "Ish haqi": "👥", "Ijara": "🏠", "Kommunal": "💡", "Marketing": "📣",
+    "Qadoqlash": "📦", "Jihoz va ta'mir": "🛠", "Soliq": "🧾", "Boshqa": "•",
+}
+
+
+def now() -> datetime:
+    return datetime.now(TZ)
+
+
+def r1000(x: float) -> int:
+    return max(1000, int(round(x / 1000.0)) * 1000)
+
+
+# ---------------------------------------------------------------- hodisalar oqimi (SSE)
+class Bus:
+    def __init__(self):
+        self._subs: list[queue.Queue] = []
+        self._lock = threading.Lock()
+        self.listeners = []  # python callbacklar (bot bildirishnomalari)
+
+    def subscribe(self) -> queue.Queue:
+        q = queue.Queue(maxsize=200)
+        with self._lock:
+            self._subs.append(q)
+        return q
+
+    def unsubscribe(self, q):
+        with self._lock:
+            if q in self._subs:
+                self._subs.remove(q)
+
+    def publish(self, event: dict):
+        with self._lock:
+            subs = list(self._subs)
+        for q in subs:
+            try:
+                q.put_nowait(event)
+            except queue.Full:
+                pass
+        for cb in list(self.listeners):
+            try:
+                threading.Thread(target=cb, args=(event,), daemon=True).start()
+            except Exception:
+                pass
+
+
+bus = Bus()
+
+
+# ---------------------------------------------------------------- ombor
+class Store:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.data = {"branches": [], "tx": [], "users": {}, "sessions": {}, "meta": {}}
+        self._dirty = False
+        self.load()
+        threading.Thread(target=self._saver, daemon=True).start()
+
+    # --- saqlash
+    def load(self):
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        if DB_FILE.exists():
+            try:
+                self.data = json.loads(DB_FILE.read_text(encoding="utf-8"))
+            except Exception:
+                self.data = {}
+        for k, v in {"branches": [], "tx": [], "users": {}, "sessions": {}, "meta": {}}.items():
+            self.data.setdefault(k, v)
+        if not self.data["branches"]:
+            self.seed()
+        else:
+            self.backfill()
+
+    def save_soon(self):
+        self._dirty = True
+
+    def _saver(self):
+        while True:
+            time.sleep(2)
+            if self._dirty:
+                self.flush()
+
+    def flush(self):
+        with self.lock:
+            self._dirty = False
+            tmp = DB_FILE.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            tmp.replace(DB_FILE)
+
+    # --- namuna tarix (90 kun)
+    def _gen_day(self, b: dict, day: datetime, rnd: random.Random, upto: datetime | None = None) -> list[dict]:
+        out = []
+        days_ago = (now().date() - day.date()).days
+        trend = 1 + b["trend"] * (90 - days_ago)
+        wk = {4: 1.18, 5: 1.32, 6: 1.26}.get(day.weekday(), 1.0)
+        mult = trend * wk * rnd.uniform(0.86, 1.14)
+        if b.get("slump") and days_ago <= 12:
+            mult *= 0.72 - 0.01 * (12 - days_ago)
+        revenue = b["base"] * mult
+        open_h = 9 if b["id"] != "nvcoffee-center" else 8
+
+        def ts(h0=open_h, h1=23):
+            t = day.replace(hour=rnd.randint(h0, h1), minute=rnd.randint(0, 59), second=rnd.randint(0, 59), microsecond=0)
+            return t
+
+        def add(typ, amount, cat, note, t):
+            if upto and t > upto:
+                return
+            out.append({"id": uuid.uuid4().hex[:12], "branch_id": b["id"], "type": typ, "amount": r1000(amount),
+                        "category": cat, "note": note, "ts": t.isoformat(), "source": "kassa", "by": "Kassa tizimi"})
+
+        # kirimlar
+        shares = {"Kassa savdosi": 0.56, "Click / Payme": 0.24, "Yetkazib berish": 0.17}
+        for cat, sh in shares.items():
+            parts = rnd.randint(2, 4)
+            for i in range(parts):
+                h0 = open_h + i * (14 // parts)
+                add("in", revenue * sh / parts * rnd.uniform(0.8, 1.2), cat,
+                    {"Kassa savdosi": "Smena tushumi", "Click / Payme": "Onlayn to'lovlar",
+                     "Yetkazib berish": "Yetkazib berish xizmati"}[cat], ts(h0, min(23, h0 + 4)))
+        if rnd.random() < 0.18:
+            add("in", revenue * rnd.uniform(0.15, 0.35), "Korporativ buyurtma",
+                rnd.choice(["Ofis tushligi", "Tadbir uchun buyurtma", "Banket", "Korporativ set"]), ts(11, 16))
+        # chiqimlar
+        add("out", revenue * rnd.uniform(0.27, 0.34) * (1.25 if b.get("slump") and days_ago <= 9 else 1),
+            "Mahsulot xaridi", rnd.choice(["Go'sht va tovuq", "Un, pishloq, sabzavot", "Ichimliklar",
+                                           "Ziravorlar va souslar", "Kunlik xarid"]), ts(7, 11))
+        if rnd.random() < 0.35:
+            add("out", revenue * rnd.uniform(0.02, 0.04), "Qadoqlash", "Qutilar va paketlar", ts(9, 18))
+        if day.weekday() == 0:
+            add("out", revenue * rnd.uniform(0.25, 0.45), "Marketing",
+                rnd.choice(["Instagram reklama", "Telegram kanal reklama", "Bloger bilan hamkorlik", "Banner"]), ts(10, 17))
+        if day.day == 1:
+            add("out", b["base"] * 4.2, "Ijara", "Oylik ijara to'lovi", ts(10, 12))
+        if day.day == 10:
+            add("out", b["base"] * rnd.uniform(0.9, 1.3), "Kommunal", "Elektr, gaz, suv", ts(10, 15))
+        if day.day == 5:
+            add("out", b["staff"] * 1_450_000, "Ish haqi", "Avans", ts(17, 19))
+        if day.day == 20:
+            add("out", b["staff"] * 2_600_000, "Ish haqi", "Oylik maosh", ts(17, 19))
+        if day.day == 15:
+            add("out", revenue * rnd.uniform(1.6, 2.2), "Soliq", "Aylanma soliq", ts(10, 13))
+        if rnd.random() < 0.05 or (b.get("slump") and days_ago == 4):
+            add("out", b["base"] * rnd.uniform(0.6, 1.4) * (2.2 if b.get("slump") else 1), "Jihoz va ta'mir",
+                rnd.choice(["Pech ta'miri", "Muzlatgich ta'miri", "Yangi kofe-mashina", "Konditsioner xizmati"]), ts(10, 18))
+        return out
+
+    def seed(self):
+        rnd = random.Random(20261223)
+        n = now()
+        tx = []
+        for b in BRANCHES:
+            for d in range(89, -1, -1):
+                day = (n - timedelta(days=d)).replace(hour=0, minute=0, second=0, microsecond=0)
+                tx += self._gen_day(b, day, rnd, upto=n if d == 0 else None)
+        tx.sort(key=lambda t: t["ts"])
+        with self.lock:
+            self.data["branches"] = [dict(b) for b in BRANCHES]
+            self.data["tx"] = tx
+            self.data["meta"]["seeded_until"] = n.date().isoformat()
+            self.data["meta"]["created"] = n.isoformat()
+        self.flush()
+
+    def backfill(self):
+        """Server bir necha kun o'chiq tursa, demo tarixini bugungacha to'ldiradi."""
+        last = self.data["meta"].get("seeded_until")
+        if not last:
+            return
+        n = now()
+        last_d = datetime.fromisoformat(last).date()
+        if last_d >= n.date():
+            return
+        rnd = random.Random()
+        add = []
+        d = last_d + timedelta(days=1)
+        while d <= n.date():
+            day = datetime(d.year, d.month, d.day, tzinfo=TZ)
+            for b in self.data["branches"]:
+                add += self._gen_day(b, day, rnd, upto=n)
+            d += timedelta(days=1)
+        with self.lock:
+            self.data["tx"] += sorted(add, key=lambda t: t["ts"])
+            self.data["meta"]["seeded_until"] = n.date().isoformat()
+        self.save_soon()
+
+    # --- o'qish
+    def branches(self) -> list[dict]:
+        return self.data["branches"]
+
+    def branch(self, bid: str) -> dict | None:
+        return next((b for b in self.data["branches"] if b["id"] == bid), None)
+
+    def tx(self) -> list[dict]:
+        return self.data["tx"]
+
+    # --- yozish
+    def add_tx(self, branch_id: str, typ: str, amount: int, category: str, note: str = "",
+               source: str = "web", by: str = "Admin", ts: datetime | None = None) -> dict:
+        b = self.branch(branch_id)
+        if not b:
+            raise ValueError("Filial topilmadi")
+        if typ not in ("in", "out"):
+            raise ValueError("Tur noto'g'ri")
+        amount = int(amount)
+        if amount <= 0 or amount > 10_000_000_000:
+            raise ValueError("Summa noto'g'ri")
+        cats = INCOME_CATS if typ == "in" else EXPENSE_CATS
+        if category not in cats:
+            category = category if category else ("Kassa savdosi" if typ == "in" else "Boshqa")
+        t = {"id": uuid.uuid4().hex[:12], "branch_id": branch_id, "type": typ, "amount": amount,
+             "category": category[:40], "note": (note or "")[:160], "ts": (ts or now()).isoformat(timespec="seconds"),
+             "source": source, "by": (by or "")[:60]}
+        with self.lock:
+            self.data["tx"].append(t)
+            self.data["meta"]["seeded_until"] = now().date().isoformat()
+        self.save_soon()
+        bus.publish({"type": "tx", "tx": t})
+        return t
+
+    # --- foydalanuvchilar (Telegram)
+    def users(self) -> dict:
+        return self.data["users"]
+
+    def user(self, uid) -> dict | None:
+        return self.data["users"].get(str(uid))
+
+    def upsert_user(self, uid, **fields) -> dict:
+        with self.lock:
+            u = self.data["users"].setdefault(str(uid), {"id": int(uid), "role": "pending", "notify": "all",
+                                                         "joined": now().isoformat(timespec="seconds")})
+            u.update(fields)
+        self.save_soon()
+        return u
+
+    def approved_users(self) -> list[dict]:
+        return [u for u in self.data["users"].values() if u.get("role") in ("owner", "admin")]
+
+    def has_owner(self) -> bool:
+        return any(u.get("role") == "owner" for u in self.data["users"].values())
+
+    # --- sessiyalar (web)
+    def new_session(self, who: str) -> str:
+        tok = uuid.uuid4().hex + uuid.uuid4().hex
+        with self.lock:
+            self.data["sessions"][tok] = {"who": who, "exp": time.time() + 30 * 86400}
+            # eskilarini tozalash
+            for k in [k for k, v in self.data["sessions"].items() if v["exp"] < time.time()]:
+                self.data["sessions"].pop(k, None)
+        self.save_soon()
+        return tok
+
+    def session(self, tok: str) -> dict | None:
+        s = self.data["sessions"].get(tok or "")
+        if s and s["exp"] > time.time():
+            return s
+        return None
+
+
+store = Store()
+
+
+# ---------------------------------------------------------------- jonli demo kassa oqimi
+def demo_live_loop(interval: int):
+    if interval <= 0:
+        return
+    rnd = random.Random()
+    while True:
+        time.sleep(interval * rnd.uniform(0.6, 1.4))
+        h = now().hour
+        if 3 <= h < 7:
+            continue
+        b = rnd.choice(store.branches())
+        if rnd.random() < 0.84:
+            cat = rnd.choices(INCOME_CATS, weights=[55, 25, 17, 3])[0]
+            amount = b["base"] * rnd.uniform(0.012, 0.05) * (6 if cat == "Korporativ buyurtma" else 1)
+            note = {"Kassa savdosi": rnd.choice(["Chek #%d" % rnd.randint(1000, 9999), "Zal buyurtmasi", "Olib ketish"]),
+                    "Click / Payme": rnd.choice(["Click to'lovi", "Payme to'lovi", "Uzum to'lovi"]),
+                    "Yetkazib berish": rnd.choice(["Yandex Eda", "Uzum Tezkor", "O'z kuryerimiz"]),
+                    "Korporativ buyurtma": "Ofis uchun set"}[cat]
+            store.add_tx(b["id"], "in", r1000(amount), cat, note, source="kassa", by="Kassa tizimi")
+        else:
+            cat = rnd.choice(["Mahsulot xaridi", "Qadoqlash", "Kommunal", "Jihoz va ta'mir"])
+            amount = b["base"] * rnd.uniform(0.02, 0.09)
+            store.add_tx(b["id"], "out", r1000(amount), cat, rnd.choice(["Ta'minotchi to'lovi", "Naqd xarid", "Kichik xarajat"]),
+                         source="kassa", by="Kassa tizimi")

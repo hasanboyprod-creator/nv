@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="uz" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#06070B">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="description" content="NVPRO — restoran va kafe tarmog'i uchun filiallar nazorati, hisobotlar va AI agent">
+<title>NVPRO — Filiallar nazorati · AI</title>
+<link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+<link rel="manifest" href="/assets/manifest.webmanifest">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Unbounded:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script>
+(function(){try{var m=localStorage.getItem("nvtheme")||"auto",h=new Date().getHours();
+var t=m==="auto"?((h>=7&&h<19)?"light":"dark"):m;document.documentElement.dataset.theme=t;
+var l=new URLSearchParams(location.search).get("lang")||localStorage.getItem("nvlang");if(l)document.documentElement.lang=l;}catch(e){}})();
+</script>
+<link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+
+<!-- ================= Fon ================= -->
+<div class="bg" aria-hidden="true">
+  <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+  <div class="grid"></div><div class="noise"></div>
+</div>
+
+<!-- ================= Logo shabloni (SVG) ================= -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <linearGradient id="gBrand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#A78BFA"/><stop offset=".5" stop-color="#22D3EE"/><stop offset="1" stop-color="#34D399"/>
+      <animateTransform attributeName="gradientTransform" type="rotate" from="0 .5 .5" to="360 .5 .5" dur="8s" repeatCount="indefinite"/>
+    </linearGradient>
+    <linearGradient id="gGold" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#F5C26B"/><stop offset="1" stop-color="#FF8A5B"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="3.2" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+</svg>
+
+<!-- ================= Kirish animatsiyasi ================= -->
+<div id="intro" class="intro">
+  <div class="intro-stage">
+    <svg class="mark mark-xl" viewBox="0 0 120 120" aria-hidden="true">
+      <path class="m-hex" pathLength="1" d="M60 8 L105 34 L105 86 L60 112 L15 86 L15 34 Z"/>
+      <path class="m-hex2" pathLength="1" d="M60 18 L96 39 L96 81 L60 102 L24 81 L24 39 Z"/>
+      <path class="m-n" pathLength="1" d="M35 80 V42 L56 78 V42"/>
+      <path class="m-v" pathLength="1" d="M64 42 L75 78 L86 42"/>
+      <circle class="m-orbit" r="3.2" cx="0" cy="0"><animateMotion dur="2.6s" repeatCount="indefinite" path="M60 8 L105 34 L105 86 L60 112 L15 86 L15 34 Z"/></circle>
+    </svg>
+    <div class="wordmark xl" aria-label="NVPRO">
+      <span>N</span><span>V</span><span class="pro">P</span><span class="pro">R</span><span class="pro">O</span>
+    </div>
+    <div class="intro-tag"><span data-i18n="tag1">Filiallar nazorati</span><i></i><span data-i18n="tag2">Hisobotlar</span><i></i><span data-i18n="tag3">AI agent</span></div>
+    <div class="intro-bar"><b></b></div>
+  </div>
+</div>
+
+<!-- ================= PIN bilan kirish ================= -->
+<div id="login" class="login hidden">
+  <div class="login-card">
+    <svg class="mark mark-md live" viewBox="0 0 120 120">
+      <path class="m-hex" pathLength="1" d="M60 8 L105 34 L105 86 L60 112 L15 86 L15 34 Z"/>
+      <path class="m-n" pathLength="1" d="M35 80 V42 L56 78 V42"/><path class="m-v" pathLength="1" d="M64 42 L75 78 L86 42"/>
+      <circle class="m-orbit" r="3.2" cx="0" cy="0"><animateMotion dur="6s" repeatCount="indefinite" path="M60 8 L105 34 L105 86 L60 112 L15 86 L15 34 Z"/></circle>
+    </svg>
+    <h1 class="wordmark md"><span>N</span><span>V</span><span class="pro">P</span><span class="pro">R</span><span class="pro">O</span></h1>
+    <p class="muted" data-i18n="pin_hint">Boshqaruv paneliga kirish uchun PIN kodni kiriting</p>
+    <div class="pin-dots" id="pinDots"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="pin-err" id="pinErr"></div>
+    <div class="keypad" id="keypad">
+      <button>1</button><button>2</button><button>3</button><button>4</button><button>5</button><button>6</button>
+      <button>7</button><button>8</button><button>9</button><button class="ghost" data-k="bio">✦</button><button>0</button><button class="ghost" data-k="del">⌫</button>
+    </div>
+    <div class="login-prefs" id="loginPrefs"></div>
+  </div>
+</div>
+
+<!-- ================= Ilova ================= -->
+<div id="app" class="app hidden">
+  <header class="topbar">
+    <div class="brand" id="brandHome">
+      <svg class="mark mark-sm live" id="headMark" viewBox="0 0 120 120" aria-hidden="true">
+        <path class="m-hex" pathLength="1" d="M60 8 L105 34 L105 86 L60 112 L15 86 L15 34 Z"/>
+        <path class="m-n" pathLength="1" d="M35 80 V42 L56 78 V42"/><path class="m-v" pathLength="1" d="M64 42 L75 78 L86 42"/>
+        <circle class="m-orbit" r="4" cx="0" cy="0"><animateMotion dur="6s" repeatCount="indefinite" path="M60 8 L105 34 L105 86 L60 112 L15 86 L15 34 Z"/></circle>
+      </svg>
+      <div class="wordmark sm"><span>N</span><span>V</span><span class="pro">P</span><span class="pro">R</span><span class="pro">O</span></div>
+    </div>
+    <div class="top-right">
+      <div class="live-pill" id="livePill"><i></i><span data-i18n="live">Jonli</span></div>
+      <button class="pref-btn" id="btnLang"><span id="langCode">UZ</span></button>
+      <button class="pref-btn" id="btnTheme" aria-label="Theme"><span class="theme-ic"><svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.2M12 19.8V22M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2 12h2.2M19.8 12H22M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"/></svg><svg class="moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg></span></button>
+      <button class="icon-btn" id="btnRefresh" data-i18n-title="refresh" title="Yangilash">
+        <svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <main class="pager" id="pager">
+    <div class="track" id="track">
+      <!-- 1. Boshqaruv -->
+      <section class="page" data-page="home">
+        <div class="page-in">
+          <div class="hello">
+            <div>
+              <div class="eyebrow" id="today"></div>
+              <h2 class="h-title">Xush kelibsiz <span class="wave">👋</span></h2>
+            </div>
+          </div>
+          <div class="seg" data-seg="home">
+            <button data-p="today" class="on">Bugun</button><button data-p="yesterday">Kecha</button><button data-p="7d">7 kun</button><button data-p="30d">30 kun</button><button data-p="90d">90 kun</button><i class="seg-pill"></i>
+          </div>
+
+          <div class="hero card glow-card">
+            <div class="hero-top">
+              <span class="eyebrow"><span data-i18n="net_profit">Sof foyda</span> · <b id="hPeriod">Bugun</b></span>
+              <span class="chip" id="hDelta"></span>
+            </div>
+            <div class="hero-num" id="hProfit">0</div>
+            <div class="hero-spark" id="hSpark"></div>
+            <div class="kpis">
+              <div class="kpi in"><span data-i18n="income">Kirim</span><b id="hIn">0</b><em id="hInD"></em></div>
+              <div class="kpi out"><span data-i18n="expense">Chiqim</span><b id="hOut">0</b><em id="hOutD"></em></div>
+              <div class="kpi mg"><span data-i18n="margin">Marja</span><b id="hMargin">0%</b><em id="hCount"></em></div>
+            </div>
+          </div>
+
+          <div class="sec-head"><h3 data-i18n="ai_signals">⚡ AI signallari</h3><span class="muted sm" id="insCount"></span></div>
+          <div class="hscroll" id="insights" data-noswipe></div>
+
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="dynamics">Kirim va chiqim dinamikasi</h3><div class="legend"><i class="lg in"></i><span data-i18n="income">Kirim</span><i class="lg out"></i><span data-i18n="expense">Chiqim</span></div></div>
+            <div class="chart" id="homeChart"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="ranking">Filiallar reytingi</h3><button class="link" data-go="1" data-i18n="all_link">Barchasi ›</button></div>
+            <div id="homeRank" class="rank"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3 data-i18n="live_feed">Jonli amallar</h3><span class="live-dot"></span></div>
+            <div id="feed" class="feed"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Filiallar -->
+      <section class="page" data-page="branches">
+        <div class="page-in">
+          <div class="hello"><div><div class="eyebrow" data-i18n="network">Tarmoq</div><h2 class="h-title"><span data-i18n="branches">Filiallar</span> <span class="count" id="brCount"></span></h2></div></div>
+          <div class="coverflow" id="cover" data-noswipe></div>
+          <div class="dots" id="coverDots"></div>
+          <div class="chips" id="brandChips" data-noswipe></div>
+          <div class="br-grid" id="brGrid"></div>
+        </div>
+      </section>
+
+      <!-- 3. Amallar -->
+      <section class="page" data-page="tx">
+        <div class="page-in">
+          <div class="hello"><div><div class="eyebrow" data-i18n="in_out">Kirim · Chiqim</div><h2 class="h-title" data-i18n="transactions">Amallar</h2></div>
+            <button class="btn-grad sm" id="btnAdd2" data-i18n="add">＋ Qo'shish</button></div>
+          <div class="seg" data-seg="tx"><button data-t="" class="on">Barchasi</button><button data-t="in">Kirim</button><button data-t="out">Chiqim</button><i class="seg-pill"></i></div>
+          <div class="chips" id="txBranchChips" data-noswipe></div>
+          <div id="txList" class="txlist"></div>
+          <button class="more" id="txMore" data-i18n="more">Yana yuklash</button>
+        </div>
+      </section>
+
+      <!-- 4. AI agent -->
+      <section class="page page-ai" data-page="ai">
+        <div class="ai-wrap">
+          <div class="ai-head">
+            <div class="orb" id="orb"><i></i><i></i><i></i></div>
+            <div>
+              <h2 class="h-title sm">NVPRO AI</h2>
+              <div class="muted sm" id="aiStatus"><span class="ok-dot"></span> Onlayn · ⚡ tezkor rejim</div>
+            </div>
+            <button class="icon-btn call-btn" id="aiCall" data-i18n-title="call" title="AI agentga qo'ng'iroq"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg></button>
+            <button class="icon-btn" id="aiClear" data-i18n-title="clear" title="Tozalash"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg></button>
+          </div>
+          <div class="msgs" id="msgs"></div>
+          <div class="sugs" id="sugs" data-noswipe></div>
+          <form class="composer" id="composer">
+            <textarea id="q" rows="1" data-i18n-ph="q_ph" placeholder="Yozing yoki 🎙 bosib gapiring…"></textarea>
+            <button type="button" class="mic" id="micBtn" aria-label="Ovozli xabar"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+            <button type="submit" class="send" id="sendBtn" aria-label="Yuborish"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2.5-6.5z"/></svg></button>
+            <div class="recbar hidden" id="recBar">
+              <button type="button" class="rec-x" id="recCancel" aria-label="Bekor qilish"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+              <span class="rec-dot"></span><span class="rec-time" id="recTime">0:00</span>
+              <div class="rec-wave" id="recWave"></div>
+              <button type="button" class="send" id="recSend" aria-label="Yuborish"><svg viewBox="0 0 24 24"><path d="M4 12l16-8-6 16-2.5-6.5z"/></svg></button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- 5. Hisobot -->
+      <section class="page" data-page="reports">
+        <div class="page-in">
+          <div class="hello"><div><div class="eyebrow" data-i18n="analysis">Tahlil</div><h2 class="h-title" data-i18n="reports">Hisobotlar</h2></div>
+            <a class="btn-ghost sm" id="btnCsv" href="#">⬇ CSV</a></div>
+          <div class="seg" data-seg="rep"><button data-p="7d">7 kun</button><button data-p="30d" class="on">30 kun</button><button data-p="month">Shu oy</button><button data-p="90d">90 kun</button><i class="seg-pill"></i></div>
+          <div class="brand-cards" id="brandCards"></div>
+          <div class="card"><div class="card-head"><h3 data-i18n="rank_profit">Sof foyda bo'yicha reyting</h3></div><div id="repBars" class="bars"></div></div>
+          <div class="two">
+            <div class="card"><div class="card-head"><h3 data-i18n="exp_struct">Chiqim tuzilmasi</h3></div><div class="donut-wrap"><div id="donutOut" class="donut"></div><div id="legOut" class="dleg"></div></div></div>
+            <div class="card"><div class="card-head"><h3 data-i18n="inc_src">Kirim manbalari</h3></div><div class="donut-wrap"><div id="donutIn" class="donut"></div><div id="legIn" class="dleg"></div></div></div>
+          </div>
+          <div class="card"><div class="card-head"><h3 data-i18n="compare">Filiallar solishtiruvi</h3></div><div class="table-wrap" data-noswipe><table class="tbl" id="repTable"></table></div></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <button class="fab" id="fab" aria-label="Amal qo'shish"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+
+  <nav class="dock" id="dock">
+    <i class="dock-pill" id="dockPill"></i>
+    <button data-i="0" class="on"><svg viewBox="0 0 24 24"><path d="M3 12l9-8 9 8M5 10v10h5v-6h4v6h5V10"/></svg><span data-i18n="nav_home">Asosiy</span></button>
+    <button data-i="1"><svg viewBox="0 0 24 24"><path d="M3 9l1.5-5h15L21 9M3 9h18M3 9v11h18V9M9 20v-6h6v6"/></svg><span data-i18n="nav_br">Filiallar</span></button>
+    <button data-i="2"><svg viewBox="0 0 24 24"><path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3"/></svg><span data-i18n="nav_tx">Amallar</span></button>
+    <button data-i="3"><svg viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5 13.8 11.3 12 16l-1.8-4.7L5.5 9.5l4.7-1.8zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/></svg><span data-i18n="nav_ai">AI agent</span></button>
+    <button data-i="4"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span data-i18n="nav_rep">Hisobot</span></button>
+  </nav>
+</div>
+
+<!-- ================= Filial tafsilotlari ================= -->
+<div id="sheet" class="sheet hidden" aria-hidden="true">
+  <div class="sheet-scrim"></div>
+  <div class="sheet-body" id="sheetBody">
+    <div class="sheet-hero" id="sheetHero">
+      <div class="grab"></div>
+      <button class="icon-btn close" id="sheetClose"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+      <div class="sh-top">
+        <div class="sh-emoji" id="shEmoji"></div>
+        <div class="sh-meta">
+          <div class="eyebrow" id="shBrand"></div>
+          <h2 id="shName"></h2>
+          <div class="muted sm" id="shAddr"></div>
+        </div>
+      </div>
+      <div class="sh-badges" id="shBadges"></div>
+    </div>
+    <div class="sheet-scroll" id="sheetScroll">
+      <div class="seg" data-seg="br"><button data-p="today">Bugun</button><button data-p="7d">7 kun</button><button data-p="30d" class="on">30 kun</button><button data-p="90d">90 kun</button><i class="seg-pill"></i></div>
+      <div class="kpi-grid" id="shKpis"></div>
+      <div class="tabs" id="shTabs"><button class="on" data-i18n="tab_over">Umumiy</button><button data-i18n="tab_io">Kirim · Chiqim</button><button data-i18n="tab_an">Tahlil</button><button data-i18n="tab_tx">Amallar</button><i class="tab-line"></i></div>
+      <div class="inner-pager" id="innerPager">
+        <div class="inner-track" id="innerTrack">
+          <div class="ip" id="ip0"></div><div class="ip" id="ip1"></div><div class="ip" id="ip2"></div><div class="ip" id="ip3"></div>
+        </div>
+      </div>
+    </div>
+    <div class="sheet-actions">
+      <button class="btn-in" id="shAddIn" data-i18n="add_in">＋ Kirim</button>
+      <button class="btn-out" id="shAddOut" data-i18n="add_out">− Chiqim</button>
+      <button class="btn-ai" id="shAi" data-i18n="ai_an">✦ AI tahlil</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= Amal qo'shish ================= -->
+<div id="addSheet" class="modal hidden">
+  <div class="sheet-scrim"></div>
+  <form class="modal-body" id="addForm">
+    <div class="grab"></div>
+    <h3 class="m-title" data-i18n="new_tx">Yangi amal</h3>
+    <div class="type-toggle" id="typeToggle"><button type="button" data-t="in" class="on" data-i18n="t_in">🟢 Kirim</button><button type="button" data-t="out" data-i18n="t_out">🔴 Chiqim</button><i></i></div>
+    <label class="lbl" data-i18n="l_branch">Filial</label>
+    <div class="chips wrap" id="addBranches"></div>
+    <label class="lbl" data-i18n="l_amount">Summa</label>
+    <div class="amount"><input id="addAmount" inputmode="numeric" autocomplete="off" placeholder="0"><span data-i18n="cur">so'm</span></div>
+    <div class="quick" id="quickAmounts"></div>
+    <label class="lbl" data-i18n="l_cat">Toifa</label>
+    <div class="chips wrap" id="addCats"></div>
+    <label class="lbl" data-i18n="l_note">Izoh</label>
+    <input class="inp" id="addNote" maxlength="160" data-i18n-ph="note_ph" placeholder="Masalan: go'sht xaridi">
+    <button class="btn-grad full" id="addSubmit" type="submit">Saqlash</button>
+  </form>
+</div>
+
+<!-- ================= AI qo'ng'iroq ================= -->
+<div id="call" class="call hidden">
+  <div class="call-bg"><i></i><i></i></div>
+  <div class="call-top">
+    <div class="eyebrow" data-i18n="call_title">NVPRO AI · ovozli qo'ng'iroq</div>
+    <div class="call-timer" id="callTimer">00:00</div>
+  </div>
+  <div class="call-center">
+    <div class="call-orb" id="callOrb"><i></i><i></i><i></i><div class="core"></div></div>
+    <h2 class="call-name">NVPRO AI</h2>
+    <div class="call-status" id="callStatus">Qo'ng'iroqqa tayyor</div>
+    <div class="call-cap"><p class="you" id="capYou"></p><p class="ai" id="capAi"></p></div>
+  </div>
+  <div class="call-ctrl">
+    <button class="cbtn" id="callMute"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg><span data-i18n="c_mic">Ovoz</span></button>
+    <button class="cbtn start" id="callStart"><svg viewBox="0 0 24 24"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2"/></svg><span data-i18n="c_start">Qo'ng'iroq</span></button>
+    <button class="cbtn end" id="callEnd"><svg viewBox="0 0 24 24"><path d="M3 15c5-5 13-5 18 0l-2 3-4-1.5v-2.5a10 10 0 0 0-6 0v2.5L5 18z"/></svg><span data-i18n="c_end">Tugatish</span></button>
+    <button class="cbtn" id="callTap"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg><span data-i18n="c_stop">To'xtat</span></button>
+  </div>
+</div>
+
+<div id="toasts" class="toasts"></div>
+
+<script src="/js/charts.js"></script>
+<script src="/js/i18n.js"></script>
+<script src="/js/voice.js"></script>
+<script src="/js/app.js"></script>
+</body>
+</html>
