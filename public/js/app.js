@@ -339,9 +339,7 @@ async function boot() {
   if (IN_TG) {
     try {
       TG.ready(); TG.expand();
-      TG.setHeaderColor && TG.setHeaderColor("#06070B");
-      TG.setBackgroundColor && TG.setBackgroundColor("#06070B");
-      TG.setBottomBarColor && TG.setBottomBarColor("#06070B");
+      paintTheme(resolveTheme(THEME_MODE));
       TG.disableVerticalSwipes && TG.disableVerticalSwipes();
       TG.BackButton.onClick(onBack);
     } catch (e) {}
@@ -1129,10 +1127,12 @@ function initVoice() {
   $("#callEnd").addEventListener("click", endCall);
   $("#callMute").addEventListener("click", () => {
     C.muted = !C.muted; $("#callMute").classList.toggle("off", C.muted); hap("light");
+    if (C.live) C.live.setMuted(C.muted);
     if (C.state === "listen") $("#callStatus").textContent = C.muted ? T("c_muted") : T("c_listen");
   });
   $("#callTap").addEventListener("click", () => {
     hap("light");
+    if (C.live) { if (C.state === "speak") C.live.flush(); return; }
     if (C.state === "speak") Voice.cancelSpeak();
     else if (C.state === "listen" && C.speaking) finishTurn();
   });
@@ -1222,6 +1222,7 @@ function openCall(auto) {
 async function startCall() {
   if (C.on) return;
   Voice.actx();
+  if (S.cfg && S.cfg.eleven && !C.noEleven) return startLiveCall();
   setCallState("think", T("c_conn"));
   $("#capAi").textContent = "";
   const greet = fetch("/api/tts", { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + S.token }, body: JSON.stringify({ greeting: true, lang: LANG }) }).then(r => (r.ok ? r.arrayBuffer() : null)).catch(() => null);
@@ -1285,9 +1286,41 @@ async function finishTurn() {
   } catch (e) { $("#capAi").textContent = "⚠️ " + e.message; await sleep(900); }
   if (C.on) listen();
 }
+// ElevenLabs call-markaz: oqimli, gapni bo'lish mumkin; ishlamasa — Gemini rejimiga qaytadi
+async function startLiveCall() {
+  setCallState("think", T("c_conn"));
+  $("#capAi").textContent = ""; $("#capYou").textContent = "";
+  let url;
+  try { url = (await api("/api/call/eleven")).signed_url; } catch (e) { url = null; }
+  if (!url) { C.noEleven = true; return startCall(); }
+  C.on = true; C.muted = false; C.live = null; $("#callMute").classList.remove("off");
+  await Voice.beep([440, 480], 0.4, 0.25, 1);
+  if (!C.on) return;
+  let agentTxt = "", userTxt = "";
+  const live = new Voice.LiveCall(url, LANG, {
+    onState: st => { if (!C.on) return; setCallState(st, st === "listen" ? (C.muted ? T("c_muted") : T("c_listen")) : st === "think" ? T("c_think") : T("c_speak")); },
+    onLevel: setOrb,
+    onUser: t => { if (!t) return; userTxt = t; $("#capYou").textContent = T("you") + ": «" + t + "»"; addMsg("me", "📞 " + esc(t)); },
+    onAgent: t => {
+      if (!t) return; agentTxt = t; $("#capAi").textContent = t;
+      onAiOpen(); addMsg("bot", md(t), `<span class="ai">${T("from_call")} · ElevenLabs</span>`);
+      if (userTxt) { S.hist.push({ role: "user", text: userTxt }, { role: "model", text: t }); S.hist = S.hist.slice(-10); userTxt = ""; }
+    },
+    onError: () => {},
+    onEnd: () => { if (C.on && C.live === live) endCall(); },
+  });
+  C.live = live;
+  try { await live.start(); }
+  catch (e) { C.on = false; C.live = null; live.stop(); setCallState("idle", T("mic_denied")); hap("error"); return; }
+  C.t0 = Date.now();
+  clearInterval(C.timer);
+  C.timer = setInterval(() => { const s = Math.floor((Date.now() - C.t0) / 1000); $("#callTimer").textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`; }, 500);
+  hap("success");
+}
 function endCall() {
   const wasOn = C.on;
   C.on = false;
+  if (C.live) { C.live.stop(); C.live = null; }
   Voice.cancelSpeak();
   if (C.mic) { C.mic.stop(); C.mic = null; }
   clearInterval(C.timer);

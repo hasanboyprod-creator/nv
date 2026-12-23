@@ -636,3 +636,9 @@ html[data-theme="light"] .theme-ic .moon,html:not([data-theme="light"]) .theme-i
 .login-prefs{display:flex;gap:6px;margin-top:18px}
 .login-prefs button{padding:7px 12px;border-radius:99px;background:var(--card);border:1px solid var(--stroke);font-size:12.5px;font-weight:800;color:var(--muted)}
 .login-prefs button.on{color:var(--text);border-color:color-mix(in srgb,var(--a1) 55%,transparent)}
+/* topbar: tor ekranlarda joylashuv */
+.pref-btn,#langCode{white-space:nowrap}
+@media (max-width:420px){
+  .live-pill{font-size:0;gap:0;padding:0;width:26px;height:26px;justify-content:center}
+  .pref-btn{padding:0 8px}
+}

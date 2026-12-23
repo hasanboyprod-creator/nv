@@ -1,0 +1,12 @@
+# Avtomatik HTTPS (Let's Encrypt). SSE (jonli yangilanish va AI oqimi) uchun buferlash o'chirilgan.
+{$DOMAIN} {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+	reverse_proxy app:8080 {
+		flush_interval -1
+	}
+}

@@ -4,7 +4,7 @@ import threading
 
 from nvpro.config import HOST, PORT, DEMO_LIVE_INTERVAL
 from nvpro.store import demo_live_loop
-from nvpro import bot, web, voice
+from nvpro import bot, web, voice, eleven
 
 if __name__ == "__main__":
     print("""
@@ -17,6 +17,7 @@ if __name__ == "__main__":
 """)
     bot.start()
     voice.warmup()
+    eleven.start()
     threading.Thread(target=demo_live_loop, args=(DEMO_LIVE_INTERVAL,), daemon=True).start()
     try:
         web.serve(HOST, PORT)

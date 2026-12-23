@@ -8,7 +8,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import analytics as A
-from . import agent, auth, voice
+from . import agent, auth, voice, eleven
 from .i18n import norm_lang, tr
 from .config import PUBLIC_DIR, webapp_https
 from .store import store, bus, INCOME_CATS, EXPENSE_CATS, CAT_ICONS
@@ -115,11 +115,19 @@ class Handler(BaseHTTPRequestHandler):
         q = self.query
         if p == "/api/config":
             return self.send_json({"name": "NVPRO", "webapp": webapp_https(), "income_cats": INCOME_CATS,
-                                   "expense_cats": EXPENSE_CATS, "icons": CAT_ICONS, "periods": A.PERIODS})
+                                   "expense_cats": EXPENSE_CATS, "icons": CAT_ICONS, "periods": A.PERIODS,
+                                   "eleven": bool(eleven.state["ready"])})
         if p == "/api/session":
             return self.send_json({"ok": auth.check(self.token())})
+        if p == "/api/agent-tool":  # ElevenLabs call-markaz webhook (maxfiy kalit bilan)
+            if not eleven.check_secret(self.headers.get("X-Agent-Secret", "")):
+                return self.send_json({"error": "forbidden"}, 403)
+            return self.send_json(eleven.tool_answer(str(q.get("q", ""))[:500], q.get("lang") or "uz"))
         if not self.require():
             return
+        if p == "/api/call/eleven":
+            url, err = eleven.signed_url()
+            return self.send_json({"signed_url": url} if url else {"error": err}, 200 if url else 503)
         per = q.get("period", "today")
         if per not in A.PERIODS:
             per = "today"
