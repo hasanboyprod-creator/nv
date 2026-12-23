@@ -5,7 +5,9 @@ import json
 import time
 import urllib.parse
 
-from .config import BOT_TOKEN, ADMIN_PIN
+import base64
+
+from .config import BOT_TOKEN, ADMIN_PIN, SESSION_SECRET
 from .store import store
 
 _fails: dict[str, list[float]] = {}
@@ -24,7 +26,7 @@ def pin_login(pin: str, ip: str) -> tuple[str | None, str]:
         hist.append(now)
         _global_fails.append(now)
         return None, "PIN kod noto'g'ri"
-    return store.new_session("web-admin"), ""
+    return new_token("web-admin"), ""
 
 
 def verify_init_data(init_data: str, max_age: int = 86400) -> dict | None:
@@ -54,8 +56,38 @@ def tg_login(init_data: str) -> tuple[str | None, str, dict | None]:
     u = store.user(user.get("id"))
     if not u or u.get("role") not in ("owner", "admin"):
         return None, "Sizda ruxsat yo'q. Avval botda /start bosing va egasi tasdiqlashini kuting.", user
-    return store.new_session(f"tg:{user['id']}"), "", user
+    return new_token(f"tg:{user['id']}"), "", user
+
+
+# ---- imzolangan (stateless) tokenlar: serverless nusxalar orasida umumiy xotira shart emas
+_KEY = hmac.new(SESSION_SECRET.encode(), b"nvpro-session-v2", hashlib.sha256).digest()
+TTL = 30 * 86400
+
+
+def new_token(who: str) -> str:
+    body = base64.urlsafe_b64encode(json.dumps({"w": who, "e": int(time.time()) + TTL}, separators=(",", ":")).encode()).decode().rstrip("=")
+    sig = base64.urlsafe_b64encode(hmac.new(_KEY, body.encode(), hashlib.sha256).digest()[:24]).decode().rstrip("=")
+    return f"{body}.{sig}"
+
+
+def session(token: str) -> dict | None:
+    try:
+        body, sig = (token or "").split(".", 1)
+        good = base64.urlsafe_b64encode(hmac.new(_KEY, body.encode(), hashlib.sha256).digest()[:24]).decode().rstrip("=")
+        if not hmac.compare_digest(sig, good):
+            return None
+        d = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+        if d["e"] < time.time():
+            return None
+        who = d["w"]
+        if who.startswith("tg:"):  # Telegram foydalanuvchisi hali ham ruxsatga egami?
+            u = store.user(who[3:])
+            if not u or u.get("role") not in ("owner", "admin"):
+                return None
+        return {"who": who, "exp": d["e"]}
+    except Exception:
+        return None
 
 
 def check(token: str) -> bool:
-    return store.session(token) is not None
+    return session(token) is not None

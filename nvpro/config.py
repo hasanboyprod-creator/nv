@@ -48,9 +48,24 @@ DEMO_LIVE_INTERVAL = int(env("DEMO_LIVE_INTERVAL", "35") or 0)
 DAILY_REPORT_HOUR = int(env("DAILY_REPORT_HOUR", "21") or 21)
 
 
+# ---- Vercel (serverless) rejimi
+SERVERLESS = bool(os.environ.get("VERCEL")) or env("SERVERLESS") == "1"
+KV_URL = (env("KV_REST_API_URL") or env("UPSTASH_REDIS_REST_URL")).rstrip("/")
+KV_TOKEN = env("KV_REST_API_TOKEN") or env("UPSTASH_REDIS_REST_TOKEN")
+KV_PREFIX = env("KV_PREFIX", "nv")
+CRON_SECRET = env("CRON_SECRET")
+if SERVERLESS:
+    DATA_DIR = Path("/tmp/nvpro")
+    DB_FILE = DATA_DIR / "db.json"
+
+
 def webapp_https() -> str:
-    """Telegram faqat HTTPS manzilni mini app sifatida qabul qiladi."""
+    """Telegram faqat HTTPS manzilni mini app sifatida qabul qiladi.
+    Vercel'da WEBAPP_URL berilmasa — loyihaning doimiy production domeni olinadi."""
     url = os.environ.get("WEBAPP_URL", WEBAPP_URL).strip().rstrip("/")
+    if not url.startswith("https://"):
+        host = os.environ.get("VERCEL_PROJECT_PRODUCTION_URL") or ""
+        url = f"https://{host}" if host else ""
     return url if url.startswith("https://") else ""
 
 

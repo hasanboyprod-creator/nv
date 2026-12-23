@@ -36,6 +36,32 @@ Talablar: Python 3.10+ (tashqi kutubxonalar kerak emas). Barcha sozlamalar `.env
 - **Kunduzgi va tungi rejim**: ☀️/🌙 tugmasi bosilganda rejim almashadi. Tugmani uzoq bosilsa menyu ochiladi, u yerda "Avto" ni tanlash mumkin (07:00–19:00 kunduzgi). Har bir bo'limning o'z rangi bor va swipe paytida ranglar silliq almashadi.
 - **Call-markaz (ElevenLabs)**: 📞 tugmasi ElevenLabs Conversational AI agentiga ulanadi. Suhbat jonli oqimda boradi, agentning gapini bo'lish mumkin va u uch tilda gapiradi. Agent jonli raqamlarni serverdan oladi: `nvpro_live_data` webhook → `/api/agent-tool` (maxfiy kalit bilan). Agent va tool server ishga tushganda avtomatik yaratiladi va yangilanadi. ElevenLabs ishlamasa, qo'ng'iroq Gemini rejimiga o'tadi.
 
+## Vercel'ga joylash
+
+Loyiha Vercel uchun moslashtirilgan. Barcha `/api/*` so'rovlarini bitta Python funksiyasi ([api/index.py](api/index.py)) qabul qiladi, `public/` esa statik fayl sifatida beriladi. Serverless muhitda ishlash uchun quyidagilar o'zgardi:
+
+| Lokal / VPS | Vercel |
+|---|---|
+| `data/db.json` fayli | **Upstash Redis** (Vercel → Storage). Qo'lda kiritilgan amallar, foydalanuvchilar va bot suhbat holati shu yerda saqlanadi |
+| Bot long-polling | **Webhook** `/api/telegram` (maxfiy token bilan tekshiriladi) |
+| Kunlik hisobot oqimi | **Vercel Cron** `/api/cron/daily`, har kuni 21:00 (Toshkent) |
+| SSE jonli oqim | Har 5 soniyada polling (`/api/events`) |
+| Sessiyalar xotirada | HMAC imzoli tokenlar |
+
+Namuna tarix (90 kun) har bir filial va kun uchun deterministik generatsiya qilinadi, shuning uchun hamma nusxalarda bir xil chiqadi va saqlanmaydi. Bugungi kassa amallari vaqti kelganda "jonli" paydo bo'ladi.
+
+**Deploy** (Node yoki Vercel CLI shart emas):
+
+1. Tokenni https://vercel.com/account/tokens sahifasida oling.
+2. `VERCEL_TOKEN=... python3 deploy/vercel_deploy.py` buyrug'ini bajaring. Skript loyihani yaratadi, `.env` dagi kalitlarni Vercel env'ga yuklaydi, fayllarni yuboradi va production deploy qiladi. Bot webhook'i va call-markaz shu bilan birga avtomatik sozlanadi.
+3. Vercel panelida loyihani oching: **Storage → Upstash (Redis) → Create & Connect**. So'ng skriptni yana bir marta ishga tushiring.
+
+Muhim:
+- `OWNER_ID` (egasining Telegram ID'si) avtomatik yuklanadi, shuning uchun boshqa birov egalikni egallab ololmaydi.
+- Vercel ishga tushgach, lokal `./start.sh` faqat web panel sifatida ishlaydi va botga tegmaydi. Botni qayta lokalga qaytarish uchun `BOT_FORCE_POLL=1 ./start.sh` buyrug'ini bajaring.
+- Qayta sozlash kerak bo'lsa: `https://<domen>/api/setup?pin=<ADMIN_PIN>`.
+- Vercel'da `ffmpeg` yo'q, shuning uchun botning ovozli javoblari "voice" emas, audio fayl sifatida yuboriladi.
+
 ## Doimiy server
 
 Docker va Caddy bilan avtomatik HTTPS:

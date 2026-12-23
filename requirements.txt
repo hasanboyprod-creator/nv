@@ -1,0 +1,1 @@
+# NVPRO faqat Python standart kutubxonasidan foydalanadi — tashqi paketlar yo'q.

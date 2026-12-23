@@ -7,7 +7,8 @@ import time
 import uuid
 from datetime import datetime, timedelta
 
-from .config import DATA_DIR, DB_FILE, TZ
+from . import kv
+from .config import DATA_DIR, DB_FILE, TZ, SERVERLESS, KV_PREFIX
 
 # ---------------------------------------------------------------- namuna filiallar
 BRANCHES = [
@@ -94,7 +95,10 @@ class Bus:
                 pass
         for cb in list(self.listeners):
             try:
-                threading.Thread(target=cb, args=(event,), daemon=True).start()
+                if SERVERLESS:  # serverless'da javobdan keyin oqimlar muzlatiladi — darhol bajaramiz
+                    cb(event)
+                else:
+                    threading.Thread(target=cb, args=(event,), daemon=True).start()
             except Exception:
                 pass
 
@@ -104,30 +108,94 @@ bus = Bus()
 
 # ---------------------------------------------------------------- ombor
 class Store:
+    """Namuna tarix (90 kun) har bir filial+kun uchun deterministik generatsiya qilinadi — saqlanmaydi,
+    barcha serverless nusxalarda bir xil chiqadi. Bugungi kassa amallari vaqti kelganda "jonli" paydo bo'ladi.
+    Saqlanadigan qism: qo'lda kiritilgan amallar (extra), foydalanuvchilar, meta, bot suhbat holati.
+    Ombor: Upstash Redis (KV_REST_API_URL) yoki lokal JSON fayl."""
+
     def __init__(self):
         self.lock = threading.RLock()
-        self.data = {"branches": [], "tx": [], "users": {}, "sessions": {}, "meta": {}}
+        self.data = {"branches": [dict(b) for b in BRANCHES], "tx": [], "users": {}, "meta": {}}
+        self.extra: list[dict] = []
+        self._ids: set[str] = set()
+        self._pending: list[dict] = []
+        self._base_date = None
+        self._kv_len = 0
+        self._ver = None
+        self._chats: dict = {}
         self._dirty = False
+        self.kv = kv.enabled()
         self.load()
-        threading.Thread(target=self._saver, daemon=True).start()
+        if not self.kv and not SERVERLESS:
+            threading.Thread(target=self._saver, daemon=True).start()
 
-    # --- saqlash
+    # --- yuklash / saqlash
     def load(self):
-        DATA_DIR.mkdir(parents=True, exist_ok=True)
-        if DB_FILE.exists():
-            try:
-                self.data = json.loads(DB_FILE.read_text(encoding="utf-8"))
-            except Exception:
-                self.data = {}
-        for k, v in {"branches": [], "tx": [], "users": {}, "sessions": {}, "meta": {}}.items():
-            self.data.setdefault(k, v)
-        if not self.data["branches"]:
-            self.seed()
+        if self.kv:
+            self._kv_pull(force=True)
         else:
-            self.backfill()
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
+            d = {}
+            if DB_FILE.exists():
+                try:
+                    d = json.loads(DB_FILE.read_text(encoding="utf-8"))
+                except Exception:
+                    d = {}
+            if "extra" not in d and "tx" in d:  # eski format → faqat qo'lda kiritilganlarni olib qolamiz
+                d["extra"] = [t for t in d["tx"] if t.get("source") != "kassa"]
+            self.extra = list(d.get("extra", []))
+            self._ids = {t["id"] for t in self.extra}
+            self.data["users"] = d.get("users", {})
+            self.data["meta"] = d.get("meta", {})
+            self._chats = d.get("chats", {})
+            if "tx" in d:
+                self.flush()
+        self._rebuild()
+
+    def _kv_key(self, k: str) -> str:
+        return f"{KV_PREFIX}:{k}"
+
+    def _kv_pull(self, force: bool = False):
+        ver, = kv.pipeline(["GET", self._kv_key("ver")])
+        if not force and ver == self._ver:
+            return False
+        new, users, meta = kv.pipeline(["LRANGE", self._kv_key("tx"), self._kv_len, -1],
+                                       ["HGETALL", self._kv_key("users")],
+                                       ["GET", self._kv_key("meta")])
+        self._ver = ver
+        added = []
+        with self.lock:
+            for raw in new or []:
+                self._kv_len += 1
+                t = json.loads(raw)
+                if t["id"] not in self._ids:
+                    self._ids.add(t["id"])
+                    self.extra.append(t)
+                    added.append(t)
+            users = users or []
+            self.data["users"] = {users[i]: json.loads(users[i + 1]) for i in range(0, len(users), 2)}
+            self.data["meta"] = json.loads(meta) if meta else {}
+            if added and self._base_date:
+                self.data["tx"].extend(added)
+                self.data["tx"].sort(key=lambda t: t["ts"])
+        return True
+
+    def sync(self):
+        """Serverless: har so'rov boshida boshqa nusxalar yozgan o'zgarishlarni oladi (1 ta KV so'rovi)."""
+        if self.kv:
+            try:
+                self._kv_pull()
+            except Exception as e:
+                print(f"[store] KV sync xatosi: {e}")
+        self.tick()
 
     def save_soon(self):
-        self._dirty = True
+        if self.kv:
+            return
+        if SERVERLESS:
+            self.flush()
+        else:
+            self._dirty = True
 
     def _saver(self):
         while True:
@@ -136,16 +204,21 @@ class Store:
                 self.flush()
 
     def flush(self):
+        if self.kv:
+            return
         with self.lock:
             self._dirty = False
+            DATA_DIR.mkdir(parents=True, exist_ok=True)
             tmp = DB_FILE.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            tmp.write_text(json.dumps({"extra": self.extra, "users": self.data["users"], "meta": self.data["meta"],
+                                       "chats": self._chats}, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             tmp.replace(DB_FILE)
 
-    # --- namuna tarix (90 kun)
-    def _gen_day(self, b: dict, day: datetime, rnd: random.Random, upto: datetime | None = None) -> list[dict]:
+    # --- namuna tarix (deterministik)
+    def _gen_day(self, b: dict, day: datetime, today) -> list[dict]:
+        rnd = random.Random(f"{b['id']}|{day.date().isoformat()}")
         out = []
-        days_ago = (now().date() - day.date()).days
+        days_ago = (today - day.date()).days
         trend = 1 + b["trend"] * (90 - days_ago)
         wk = {4: 1.18, 5: 1.32, 6: 1.26}.get(day.weekday(), 1.0)
         mult = trend * wk * rnd.uniform(0.86, 1.14)
@@ -155,24 +228,23 @@ class Store:
         open_h = 9 if b["id"] != "nvcoffee-center" else 8
 
         def ts(h0=open_h, h1=23):
-            t = day.replace(hour=rnd.randint(h0, h1), minute=rnd.randint(0, 59), second=rnd.randint(0, 59), microsecond=0)
-            return t
+            return day.replace(hour=max(0, min(23, rnd.randint(h0, max(h0, h1)))), minute=rnd.randint(0, 59),
+                               second=rnd.randint(0, 59), microsecond=0)
 
         def add(typ, amount, cat, note, t):
-            if upto and t > upto:
-                return
-            out.append({"id": uuid.uuid4().hex[:12], "branch_id": b["id"], "type": typ, "amount": r1000(amount),
+            out.append({"id": "g%011x" % rnd.getrandbits(44), "branch_id": b["id"], "type": typ, "amount": r1000(amount),
                         "category": cat, "note": note, "ts": t.isoformat(), "source": "kassa", "by": "Kassa tizimi"})
 
-        # kirimlar
-        shares = {"Kassa savdosi": 0.56, "Click / Payme": 0.24, "Yetkazib berish": 0.17}
-        for cat, sh in shares.items():
-            parts = rnd.randint(2, 4)
-            for i in range(parts):
-                h0 = open_h + i * (14 // parts)
-                add("in", revenue * sh / parts * rnd.uniform(0.8, 1.2), cat,
-                    {"Kassa savdosi": "Smena tushumi", "Click / Payme": "Onlayn to'lovlar",
-                     "Yetkazib berish": "Yetkazib berish xizmati"}[cat], ts(h0, min(23, h0 + 4)))
+        # kirimlar — kun davomida ko'p bo'lakli (jonli oqim uchun)
+        kassa_slots = list(range(open_h, 23))
+        for i, h0 in enumerate(kassa_slots):
+            add("in", revenue * 0.56 / len(kassa_slots) * rnd.uniform(0.7, 1.3), "Kassa savdosi",
+                rnd.choice(["Smena tushumi", "Zal buyurtmalari", "Olib ketish"]), ts(h0, h0 + 1))
+        for cat, sh, note, n in (("Click / Payme", 0.24, "Onlayn to'lovlar", rnd.randint(3, 5)),
+                                 ("Yetkazib berish", 0.17, "Yetkazib berish xizmati", rnd.randint(3, 4))):
+            for i in range(n):
+                h0 = open_h + i * ((23 - open_h) // n)
+                add("in", revenue * sh / n * rnd.uniform(0.8, 1.2), cat, note, ts(h0, h0 + 3))
         if rnd.random() < 0.18:
             add("in", revenue * rnd.uniform(0.15, 0.35), "Korporativ buyurtma",
                 rnd.choice(["Ofis tushligi", "Tadbir uchun buyurtma", "Banket", "Korporativ set"]), ts(11, 16))
@@ -200,43 +272,41 @@ class Store:
                 rnd.choice(["Pech ta'miri", "Muzlatgich ta'miri", "Yangi kofe-mashina", "Konditsioner xizmati"]), ts(10, 18))
         return out
 
-    def seed(self):
-        rnd = random.Random(20261223)
+    def _rebuild(self):
         n = now()
-        tx = []
-        for b in BRANCHES:
+        today = n.date()
+        cut = n.isoformat(timespec="seconds")
+        base, pending = [], []
+        for b in self.data["branches"]:
             for d in range(89, -1, -1):
                 day = (n - timedelta(days=d)).replace(hour=0, minute=0, second=0, microsecond=0)
-                tx += self._gen_day(b, day, rnd, upto=n if d == 0 else None)
-        tx.sort(key=lambda t: t["ts"])
+                for t in self._gen_day(b, day, today):
+                    (pending if d == 0 and t["ts"] > cut else base).append(t)
         with self.lock:
-            self.data["branches"] = [dict(b) for b in BRANCHES]
-            self.data["tx"] = tx
-            self.data["meta"]["seeded_until"] = n.date().isoformat()
-            self.data["meta"]["created"] = n.isoformat()
-        self.flush()
+            self.data["tx"] = sorted(base + self.extra, key=lambda t: t["ts"])
+            self._pending = sorted(pending, key=lambda t: t["ts"])
+            self._base_date = today
 
-    def backfill(self):
-        """Server bir necha kun o'chiq tursa, demo tarixini bugungacha to'ldiradi."""
-        last = self.data["meta"].get("seeded_until")
-        if not last:
-            return
+    def tick(self):
+        """Vaqti kelgan bugungi kassa amallarini chiqaradi; yangi kun boshlansa tarixni qayta quradi."""
         n = now()
-        last_d = datetime.fromisoformat(last).date()
-        if last_d >= n.date():
+        if n.date() != self._base_date:
+            self._rebuild()
             return
-        rnd = random.Random()
-        add = []
-        d = last_d + timedelta(days=1)
-        while d <= n.date():
-            day = datetime(d.year, d.month, d.day, tzinfo=TZ)
-            for b in self.data["branches"]:
-                add += self._gen_day(b, day, rnd, upto=n)
-            d += timedelta(days=1)
+        if not self._pending:
+            return
+        cut = n.isoformat(timespec="seconds")
+        if self._pending[0]["ts"] > cut:
+            return
+        out = []
         with self.lock:
-            self.data["tx"] += sorted(add, key=lambda t: t["ts"])
-            self.data["meta"]["seeded_until"] = n.date().isoformat()
-        self.save_soon()
+            while self._pending and self._pending[0]["ts"] <= cut:
+                t = self._pending.pop(0)
+                self.data["tx"].append(t)
+                out.append(t)
+        if not SERVERLESS:
+            for t in out:
+                bus.publish({"type": "tx", "tx": t})
 
     # --- o'qish
     def branches(self) -> list[dict]:
@@ -246,7 +316,20 @@ class Store:
         return next((b for b in self.data["branches"] if b["id"] == bid), None)
 
     def tx(self) -> list[dict]:
+        if self._pending and self._pending[0]["ts"] <= now().isoformat(timespec="seconds") or now().date() != self._base_date:
+            self.tick()
         return self.data["tx"]
+
+    def since(self, ts: str, limit: int = 50) -> list[dict]:
+        """ts dan keyingi amallar (polling uchun)."""
+        out = []
+        for t in reversed(self.tx()):
+            if t["ts"] <= ts:
+                break
+            out.append(t)
+            if len(out) >= limit:
+                break
+        return out[::-1]
 
     # --- yozish
     def add_tx(self, branch_id: str, typ: str, amount: int, category: str, note: str = "",
@@ -265,12 +348,37 @@ class Store:
         t = {"id": uuid.uuid4().hex[:12], "branch_id": branch_id, "type": typ, "amount": amount,
              "category": category[:40], "note": (note or "")[:160], "ts": (ts or now()).isoformat(timespec="seconds"),
              "source": source, "by": (by or "")[:60]}
+        if self.kv:
+            kv.pipeline(["RPUSH", self._kv_key("tx"), json.dumps(t, ensure_ascii=False)], ["INCR", self._kv_key("ver")])
         with self.lock:
+            self.extra.append(t)
+            self._ids.add(t["id"])
             self.data["tx"].append(t)
-            self.data["meta"]["seeded_until"] = now().date().isoformat()
         self.save_soon()
         bus.publish({"type": "tx", "tx": t})
         return t
+
+    # --- meta
+    def set_meta(self, key: str, val):
+        with self.lock:
+            self.data["meta"][key] = val
+        if self.kv:
+            kv.pipeline(["SET", self._kv_key("meta"), json.dumps(self.data["meta"], ensure_ascii=False)], ["INCR", self._kv_key("ver")])
+        self.save_soon()
+
+    # --- bot suhbat holati (serverless'da so'rovlar orasida saqlanadi)
+    def get_chat(self, cid) -> dict:
+        if self.kv:
+            raw = kv.cmd("GET", self._kv_key(f"chat:{cid}"))
+            return json.loads(raw) if raw else {}
+        return dict(self._chats.get(str(cid), {}))
+
+    def set_chat(self, cid, st: dict):
+        if self.kv:
+            kv.cmd("SET", self._kv_key(f"chat:{cid}"), json.dumps(st, ensure_ascii=False), "EX", 7 * 86400)
+            return
+        self._chats[str(cid)] = st
+        self.save_soon()
 
     # --- foydalanuvchilar (Telegram)
     def users(self) -> dict:
@@ -284,6 +392,8 @@ class Store:
             u = self.data["users"].setdefault(str(uid), {"id": int(uid), "role": "pending", "notify": "all",
                                                          "joined": now().isoformat(timespec="seconds")})
             u.update(fields)
+        if self.kv:
+            kv.pipeline(["HSET", self._kv_key("users"), str(uid), json.dumps(u, ensure_ascii=False)], ["INCR", self._kv_key("ver")])
         self.save_soon()
         return u
 
@@ -292,23 +402,6 @@ class Store:
 
     def has_owner(self) -> bool:
         return any(u.get("role") == "owner" for u in self.data["users"].values())
-
-    # --- sessiyalar (web)
-    def new_session(self, who: str) -> str:
-        tok = uuid.uuid4().hex + uuid.uuid4().hex
-        with self.lock:
-            self.data["sessions"][tok] = {"who": who, "exp": time.time() + 30 * 86400}
-            # eskilarini tozalash
-            for k in [k for k, v in self.data["sessions"].items() if v["exp"] < time.time()]:
-                self.data["sessions"].pop(k, None)
-        self.save_soon()
-        return tok
-
-    def session(self, tok: str) -> dict | None:
-        s = self.data["sessions"].get(tok or "")
-        if s and s["exp"] > time.time():
-            return s
-        return None
 
 
 store = Store()

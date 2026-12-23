@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+data
+bin
+deploy
+Dockerfile
+docker-compose.yml
+start.sh
+**/__pycache__
+*.pyc

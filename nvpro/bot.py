@@ -20,14 +20,25 @@ from html import escape as esc
 
 from . import analytics as A
 from . import agent, voice
-from .config import BOT_TOKEN, ACCESS_CODE, OWNER_ID, DAILY_REPORT_HOUR, SSL_CTX, webapp_https
+import hashlib
+import hmac
+
+from .config import BOT_TOKEN, ACCESS_CODE, OWNER_ID, DAILY_REPORT_HOUR, SSL_CTX, SESSION_SECRET, SERVERLESS, env, webapp_https
 from .i18n import tr, cat, period, norm_lang, LANGS, LANG_NAMES
 from .store import store, bus, now, INCOME_CATS, EXPENSE_CATS, CAT_ICONS
 
 API = f"https://api.telegram.org/bot{BOT_TOKEN}/"
 pool = ThreadPoolExecutor(max_workers=16)
 state: dict[int, dict] = {}  # chat_id -> suhbat bosqichi
-BOT_USERNAME = ""
+BOT_USERNAME = env("BOT_USERNAME")
+WEBHOOK_SECRET = hmac.new(SESSION_SECRET.encode(), b"tg-webhook", hashlib.sha256).hexdigest()[:48]
+
+
+def bot_username() -> str:
+    global BOT_USERNAME
+    if not BOT_USERNAME and BOT_TOKEN:
+        BOT_USERNAME = (api("getMe") or {}).get("username", "")
+    return BOT_USERNAME
 
 # ---------------------------------------------------------------- bot matnlari
 B = {
@@ -561,7 +572,7 @@ def settings_kb(uid):
     kb.append([{"text": ("✓ " if u.get("daily", True) else "") + t(L, "b_daily"), "callback_data": "daily"},
                {"text": ("✓ " if u.get("voice_reply", True) else "") + t(L, "b_voice"), "callback_data": "vr"}])
     kb.append([{"text": t(L, "b_lang"), "callback_data": "langs"}])
-    if u.get("role") == "owner" and ACCESS_CODE and BOT_USERNAME:
+    if u.get("role") == "owner" and ACCESS_CODE and bot_username():
         kb.append([{"text": t(L, "b_invite"), "callback_data": "invite"}])
     return {"inline_keyboard": kb}
 
@@ -626,7 +637,7 @@ def on_callback(cq):
         edit(chat, mid, t(NL, "lang_ok"))
         send(chat, t(NL, "cmds"), main_kb(NL))
     elif cmd == "invite":
-        send(chat, t(L, "invite", u=f"https://t.me/{BOT_USERNAME}?start={ACCESS_CODE}"))
+        send(chat, t(L, "invite", u=f"https://t.me/{bot_username()}?start={ACCESS_CODE}"))
     elif cmd in ("ok", "no") and store.user(uid).get("role") == "owner":
         target = store.user(parts[1])
         if not target:
@@ -660,24 +671,31 @@ def on_event(ev: dict):
              disable_notification=(x["source"] == "kassa" and not big))
 
 
+def send_daily(force: bool = False) -> int:
+    """Kunlik hisobot (lokalda daily_loop, Vercel'da Cron chaqiradi). Kuniga bir marta."""
+    key = now().date().isoformat()
+    if not force and store.data["meta"].get("daily_sent") == key:
+        return 0
+    store.set_meta("daily_sent", key)
+    n = 0
+    for u in store.approved_users():
+        if u.get("daily", True):
+            L = u.get("lang", "uz")
+            send(u.get("chat_id", u["id"]), t(L, "daily") + "\n\n" + overall_text("today", L), overall_kb("today", L))
+            n += 1
+    return n
+
+
 def daily_loop():
-    sent_for = store.data["meta"].get("daily_sent", "")
     while True:
         time.sleep(30)
-        n = now()
-        key = n.date().isoformat()
-        if n.hour == DAILY_REPORT_HOUR and sent_for != key:
-            sent_for = key
-            store.data["meta"]["daily_sent"] = key
-            store.save_soon()
-            for u in store.approved_users():
-                if u.get("daily", True):
-                    L = u.get("lang", "uz")
-                    send(u.get("chat_id", u["id"]), t(L, "daily") + "\n\n" + overall_text("today", L), overall_kb("today", L))
+        if now().hour == DAILY_REPORT_HOUR:
+            send_daily()
 
 
 # ---------------------------------------------------------------- ishga tushirish
-def setup():
+def setup(webhook: bool = False) -> dict:
+    """Buyruqlar, tavsiflar, menyu tugmasi; webhook=True bo'lsa — Telegram'ni /api/telegram ga yo'naltiradi."""
     global BOT_USERNAME
     me = api("getMe") or {}
     BOT_USERNAME = me.get("username", "")
@@ -696,11 +714,54 @@ def setup():
         api("setChatMenuButton", menu_button={"type": "web_app", "text": "NVPRO", "web_app": {"url": url + "/?tg=1"}})
     else:
         api("setChatMenuButton", menu_button={"type": "commands"})
-    print(f"[bot] @{BOT_USERNAME} ishga tushdi" + (f" · mini app: {url}" if url else " · mini app: WEBAPP_URL yo'q"))
+    hook = None
+    if webhook and url:
+        hook = api("setWebhook", url=url + "/api/telegram", secret_token=WEBHOOK_SECRET,
+                   allowed_updates=["message", "callback_query"], max_connections=40)
+    print(f"[bot] @{BOT_USERNAME} ishga tushdi" + (f" · mini app: {url}" if url else " · mini app: WEBAPP_URL yo'q")
+          + (" · webhook" if hook else ""))
+    return {"bot": BOT_USERNAME, "webapp": url, "webhook": bool(hook)}
+
+
+def handle_update(up: dict):
+    """Webhook (Vercel) orqali kelgan bitta yangilanishni sinxron qayta ishlaydi.
+    Suhbat holati (bosqichlar, AI tarixi) so'rovlar orasida omborda saqlanadi."""
+    msg, cq = up.get("message"), up.get("callback_query")
+    chat = ((msg or (cq or {}).get("message") or {}).get("chat") or {}).get("id")
+    if chat is not None:
+        try:
+            state[chat] = store.get_chat(chat)
+        except Exception:
+            state[chat] = {}
+    try:
+        if msg:
+            on_message(msg)
+        elif cq:
+            on_callback(cq)
+    except Exception:
+        traceback.print_exc()
+    finally:
+        if chat is not None:
+            try:
+                store.set_chat(chat, state.pop(chat, {}))
+            except Exception:
+                traceback.print_exc()
+
+
+def webhook_url() -> str:
+    """Telegram'da faol webhook bo'lsa (Vercel), uning manzili."""
+    if not BOT_TOKEN:
+        return ""
+    return (api("getWebhookInfo") or {}).get("url", "")
 
 
 def poll_loop():
     offset = 0
+    info = api("getWebhookInfo") or {}
+    if info.get("url") and env("BOT_FORCE_POLL") != "1":
+        print(f"[bot] ⚠️ webhook faol ({info['url']}) — bot Vercel'da ishlayapti, lokal polling o'chirildi. "
+              f"Lokalda ishlatish uchun BOT_FORCE_POLL=1 qo'ying.")
+        return
     api("deleteWebhook", drop_pending_updates=False)
     while True:
         try:

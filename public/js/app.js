@@ -1045,7 +1045,25 @@ async function ask(q) {
 
 // ------------------------------------------------------------------ JONLI OQIM
 let es;
+// Vercel (serverless): uzun SSE ulanishi yo'q — har 5 soniyada yangi amallarni so'raymiz
+const LIVE = { since: "", timer: null, seen: new Set() };
+async function pollLive() {
+  if (document.hidden) return;
+  try {
+    const r = await api("/api/events?since=" + encodeURIComponent(LIVE.since));
+    $("#livePill").classList.remove("off");
+    if (LIVE.since) for (const t of r.tx) { if (!LIVE.seen.has(t.id)) { LIVE.seen.add(t.id); onLiveTx(t); } }
+    if (r.last) LIVE.since = r.last;
+  } catch (e) { $("#livePill").classList.add("off"); }
+}
 function connectLive() {
+  if (S.cfg && S.cfg.serverless) {
+    clearInterval(LIVE.timer);
+    pollLive();
+    LIVE.timer = setInterval(pollLive, 5000);
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) pollLive(); });
+    return;
+  }
   if (es) es.close();
   es = new EventSource(`/api/stream?token=${encodeURIComponent(S.token)}`);
   es.onopen = () => $("#livePill").classList.remove("off");

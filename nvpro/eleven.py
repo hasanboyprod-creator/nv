@@ -71,6 +71,14 @@ def _api(method: str, path: str, body=None, timeout=30):
 
 
 def _save_env(key: str, val: str) -> None:
+    os.environ[key] = val
+    try:
+        _write_env(key, val)
+    except OSError:  # Vercel: fayl tizimi faqat o'qish uchun — env o'zgaruvchisini panelda qo'ying
+        print(f"[eleven] {key}={val} — buni Vercel Environment Variables'ga qo'shing")
+
+
+def _write_env(key: str, val: str) -> None:
     path = ROOT / ".env"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
     line = f"{key}={val}"

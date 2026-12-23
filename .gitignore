@@ -4,3 +4,7 @@ __pycache__/
 *.pyc
 bin/
 deploy/.domain
+data/
+.env.*
+!.env.example
+.DS_Store

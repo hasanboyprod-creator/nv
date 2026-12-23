@@ -8,9 +8,9 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import analytics as A
-from . import agent, auth, voice, eleven
+from . import agent, auth, voice, eleven, bot, serverless
 from .i18n import norm_lang, tr
-from .config import PUBLIC_DIR, webapp_https
+from .config import PUBLIC_DIR, SERVERLESS, CRON_SECRET, ADMIN_PIN, webapp_https
 from .store import store, bus, INCOME_CATS, EXPENSE_CATS, CAT_ICONS
 
 mimetypes.add_type("application/javascript", ".js")
@@ -29,11 +29,23 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------ yordamchilar
     @property
     def path_only(self):
-        return urllib.parse.urlparse(self.path).path
+        p = urllib.parse.urlparse(self.path).path
+        if p.startswith("/api/index"):  # Vercel rewrite: /api/(.*) → /api/index?__path=$1
+            sub = self.query.get("__path")
+            if sub is not None:
+                return "/api/" + sub.lstrip("/")
+        return p
 
     @property
     def query(self):
         return {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).items()}
+
+    def prepare(self):
+        """Serverless: bir martalik sozlash + boshqa nusxalardagi o'zgarishlarni olish."""
+        if SERVERLESS:
+            serverless.attach()
+            serverless.ensure_setup()
+            store.sync()
 
     def client_ip(self):
         return self.headers.get("X-Forwarded-For", self.client_address[0]).split(",")[0].strip()
@@ -46,7 +58,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def body(self) -> dict:
         n = int(self.headers.get("Content-Length") or 0)
-        if n <= 0 or n > 1_000_000:
+        if n <= 0 or n > 6_000_000:
             return {}
         try:
             return json.loads(self.rfile.read(n).decode("utf-8"))
@@ -113,10 +125,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def api_get(self, p):
         q = self.query
+        self.prepare()
+        if p == "/api/cron/daily":  # Vercel Cron (har kuni 21:00 Toshkent)
+            if CRON_SECRET and self.headers.get("Authorization", "") != f"Bearer {CRON_SECRET}":
+                return self.send_json({"error": "forbidden"}, 403)
+            return self.send_json({"sent": bot.send_daily(force=q.get("force") == "1" and bool(CRON_SECRET))})
+        if p == "/api/setup":  # qo'lda qayta sozlash: /api/setup?pin=ADMIN_PIN
+            if not auth.hmac.compare_digest(q.get("pin", ""), ADMIN_PIN):
+                return self.send_json({"error": "forbidden"}, 403)
+            return self.send_json(serverless.run_setup())
         if p == "/api/config":
             return self.send_json({"name": "NVPRO", "webapp": webapp_https(), "income_cats": INCOME_CATS,
                                    "expense_cats": EXPENSE_CATS, "icons": CAT_ICONS, "periods": A.PERIODS,
-                                   "eleven": bool(eleven.state["ready"])})
+                                   "eleven": bool(eleven.state["ready"]), "serverless": SERVERLESS})
         if p == "/api/session":
             return self.send_json({"ok": auth.check(self.token())})
         if p == "/api/agent-tool":  # ElevenLabs call-markaz webhook (maxfiy kalit bilan)
@@ -150,10 +171,23 @@ class Handler(BaseHTTPRequestHandler):
             return self.export_csv(q)
         if p == "/api/stream":
             return self.stream()
+        if p == "/api/events":  # serverless uchun jonli oqim o'rnini bosuvchi polling
+            since = q.get("since") or ""
+            items = store.since(since) if since else []
+            last = store.tx()[-1]["ts"] if store.tx() else ""
+            return self.send_json({"tx": items, "last": max([last] + [t["ts"] for t in items])})
         self.send_json({"error": "not found"}, 404)
 
     def api_post(self, p):
+        if p == "/api/telegram":  # Telegram webhook (Vercel)
+            if not auth.hmac.compare_digest(self.headers.get("X-Telegram-Bot-Api-Secret-Token", ""), bot.WEBHOOK_SECRET):
+                return self.send_json({"error": "forbidden"}, 403)
+            up = self.body()
+            self.prepare()
+            bot.handle_update(up)
+            return self.send_json({"ok": True})
         b = self.body()
+        self.prepare()
         if p == "/api/login":
             tok, err = auth.pin_login(str(b.get("pin", "")), self.client_ip())
             return self.send_json({"token": tok} if tok else {"error": err}, 200 if tok else 401)
@@ -163,7 +197,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.require():
             return
         if p == "/api/transactions":
-            sess = store.session(self.token()) or {}
+            sess = auth.session(self.token()) or {}
             who = sess.get("who", "")
             src = "miniapp" if who.startswith("tg:") else "web"
             by = "Web admin"
